@@ -1,7 +1,7 @@
 /**
  * List folders functionality
  */
-const { callGraphAPI } = require('../utils/graph-api');
+const { callGraphAPIPaginated } = require('../utils/graph-api');
 const { ensureAuthenticated } = require('../auth');
 
 /**
@@ -68,60 +68,60 @@ async function getAllFoldersHierarchy(accessToken, includeItemCounts) {
     const selectFields = includeItemCounts
       ? 'id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount'
       : 'id,displayName,parentFolderId,childFolderCount';
-    
-    // Get all mail folders
-    const response = await callGraphAPI(
+
+    // Get top-level mail folders (paginated)
+    const response = await callGraphAPIPaginated(
       accessToken,
       'GET',
       'me/mailFolders',
-      null,
-      { 
-        $top: 100,
-        $select: selectFields
-      }
+      { $top: 100, $select: selectFields }
     );
-    
-    if (!response.value) {
-      return [];
-    }
-    
-    // Get child folders for folders with children
-    const foldersWithChildren = response.value.filter(f => f.childFolderCount > 0);
-    
-    const childFolderPromises = foldersWithChildren.map(async (folder) => {
-      try {
-        const childResponse = await callGraphAPI(
-          accessToken,
-          'GET',
-          `me/mailFolders/${folder.id}/childFolders`,
-          null,
-          { $select: selectFields }
-        );
-        
-        // Add parent folder info to each child
-        const childFolders = childResponse.value || [];
-        childFolders.forEach(child => {
-          child.parentFolder = folder.displayName;
-        });
-        
-        return childFolders;
-      } catch (error) {
-        console.error(`Error getting child folders for "${folder.displayName}": ${error.message}`);
-        return [];
-      }
-    });
-    
-    const childFolders = await Promise.all(childFolderPromises);
-    const allChildFolders = childFolders.flat();
-    
-    // Add top-level flag to parent folders
-    const topLevelFolders = response.value.map(folder => ({
+
+    const topFolders = (response.value || []).map(folder => ({
       ...folder,
       isTopLevel: true
     }));
-    
-    // Combine all folders
-    return [...topLevelFolders, ...allChildFolders];
+
+    if (topFolders.length === 0) {
+      return [];
+    }
+
+    // Walk the tree level by level, paginating every child collection
+    const allFolders = [...topFolders];
+    let frontier = topFolders;
+
+    while (frontier.length > 0) {
+      const nextLevel = [];
+
+      const childResults = await Promise.all(frontier.map(async (folder) => {
+        if (folder.childFolderCount > 0) {
+          try {
+            const childResponse = await callGraphAPIPaginated(
+              accessToken,
+              'GET',
+              `me/mailFolders/${folder.id}/childFolders`,
+              { $top: 100, $select: selectFields }
+            );
+
+            // Add parent folder info to each child
+            return (childResponse.value || []).map(child => ({
+              ...child,
+              parentFolder: folder.displayName
+            }));
+          } catch (error) {
+            console.error(`Error getting child folders for "${folder.displayName}": ${error.message}`);
+            return [];
+          }
+        }
+        return [];
+      }));
+
+      nextLevel.push(...childResults.flat());
+      allFolders.push(...nextLevel);
+      frontier = nextLevel;
+    }
+
+    return allFolders;
   } catch (error) {
     console.error(`Error getting all folders: ${error.message}`);
     throw error;
