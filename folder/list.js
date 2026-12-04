@@ -95,23 +95,20 @@ async function getAllFoldersHierarchy(accessToken, includeItemCounts) {
 
       const childResults = await Promise.all(frontier.map(async (folder) => {
         if (folder.childFolderCount > 0) {
-          try {
-            const childResponse = await callGraphAPIPaginated(
-              accessToken,
-              'GET',
-              `me/mailFolders/${folder.id}/childFolders`,
-              { $top: 100, $select: selectFields }
-            );
+          // A failed child page propagates to the outer catch instead of
+          // silently dropping the branch from the listing.
+          const childResponse = await callGraphAPIPaginated(
+            accessToken,
+            'GET',
+            `me/mailFolders/${folder.id}/childFolders`,
+            { $top: 100, $select: selectFields }
+          );
 
-            // Add parent folder info to each child
-            return (childResponse.value || []).map(child => ({
-              ...child,
-              parentFolder: folder.displayName
-            }));
-          } catch (error) {
-            console.error(`Error getting child folders for "${folder.displayName}": ${error.message}`);
-            return [];
-          }
+          // Add parent folder info to each child
+          return (childResponse.value || []).map(child => ({
+            ...child,
+            parentFolder: folder.displayName
+          }));
         }
         return [];
       }));

@@ -3,7 +3,7 @@
  */
 const { callGraphAPI } = require('../utils/graph-api');
 const { ensureAuthenticated } = require('../auth');
-const { getFolderIdByName } = require('../email/folder-utils');
+const { getFolderIdByName, findSegmentFolderId } = require('../email/folder-utils');
 
 /**
  * Create folder handler
@@ -64,15 +64,6 @@ async function handleCreateFolder(args) {
  */
 async function createMailFolder(accessToken, folderName, parentFolderName) {
   try {
-    // Check if a folder with this name already exists
-    const existingFolder = await getFolderIdByName(accessToken, folderName);
-    if (existingFolder) {
-      return {
-        success: false,
-        message: `A folder named "${folderName}" already exists.`
-      };
-    }
-    
     // If parent folder specified, find its ID
     let endpoint = 'me/mailFolders';
     if (parentFolderName) {
@@ -85,6 +76,17 @@ async function createMailFolder(accessToken, folderName, parentFolderName) {
       }
       
       endpoint = `me/mailFolders/${parentId}/childFolders`;
+    }
+    
+    // Check if a folder with this exact name already exists at the target
+    // location. The name is matched literally (no slash walking), so a
+    // folder named "Vendors/Slang" does not collide with Vendors -> Slang.
+    const existingFolder = await findSegmentFolderId(accessToken, endpoint, folderName);
+    if (existingFolder) {
+      return {
+        success: false,
+        message: `A folder named "${folderName}" already exists.`
+      };
     }
     
     // Create the folder

@@ -57,9 +57,60 @@ async function resolveFolderPath(accessToken, folderName) {
 }
 
 /**
+ * Find a single folder by name within one collection (no slash walking).
+ * Tries an exact match filter first, then falls back to a paginated
+ * case-insensitive comparison.
+ * @param {string} accessToken - Access token
+ * @param {string} path - Graph collection path (e.g. me/mailFolders or me/mailFolders/<id>/childFolders)
+ * @param {string} name - Folder name, used literally (no slash parsing)
+ * @returns {Promise<string|null>} - Folder ID or null if not found
+ */
+async function findSegmentFolderId(accessToken, path, name) {
+  // First try an exact match filter
+  console.error(`Looking for folder segment "${name}" under ${path}`);
+  const response = await callGraphAPI(
+    accessToken,
+    'GET',
+    path,
+    null,
+    { $filter: `displayName eq '${escapeFilterValue(name)}'` }
+  );
+
+  if (response.value && response.value.length > 0) {
+    console.error(`Found folder "${name}" with ID: ${response.value[0].id}`);
+    return response.value[0].id;
+  }
+
+  // If the exact match fails, page through the whole folder collection
+  // and do a case-insensitive comparison locally
+  console.error(`No exact match for "${name}", trying case-insensitive search`);
+  const page = await callGraphAPIPaginated(
+    accessToken,
+    'GET',
+    path,
+    { $top: 100 }
+  );
+
+  const lowerName = name.toLowerCase();
+  const matchingFolder = (page.value || []).find(
+    folder => folder.displayName.toLowerCase() === lowerName
+  );
+
+  if (matchingFolder) {
+    console.error(`Found case-insensitive match for "${name}" with ID: ${matchingFolder.id}`);
+    return matchingFolder.id;
+  }
+
+  console.error(`No folder found matching "${name}" under ${path}`);
+  return null;
+}
+
+/**
  * Get the ID of a mail folder by its name
  * Slash-separated paths are walked segment by segment through childFolders
  * (e.g. "Vendors/Slang" = Vendors at the root, then Slang under it).
+ * A Graph API failure (network, auth) rejects with the original error;
+ * a null result means the lookup completed and found no match.
  * @param {string} accessToken - Access token
  * @param {string} folderName - Name of the folder to find (slash path supported)
  * @returns {Promise<string|null>} - Folder ID or null if not found
@@ -78,56 +129,22 @@ async function getFolderIdByName(accessToken, folderName) {
         ? `me/mailFolders/${parentId}/childFolders`
         : 'me/mailFolders';
 
-      // First try an exact match filter
-      console.error(`Looking for folder segment "${segment}" under ${path}`);
-      const response = await callGraphAPI(
-        accessToken,
-        'GET',
-        path,
-        null,
-        { $filter: `displayName eq '${escapeFilterValue(segment)}'` }
-      );
-
-      if (response.value && response.value.length > 0) {
-        parentId = response.value[0].id;
-        console.error(`Found folder "${segment}" with ID: ${parentId}`);
-        continue;
+      parentId = await findSegmentFolderId(accessToken, path, segment);
+      if (!parentId) {
+        return null;
       }
-
-      // If the exact match fails, page through the whole folder collection
-      // and do a case-insensitive comparison locally
-      console.error(`No exact match for "${segment}", trying case-insensitive search`);
-      const page = await callGraphAPIPaginated(
-        accessToken,
-        'GET',
-        path,
-        { $top: 100 }
-      );
-
-      const lowerSegment = segment.toLowerCase();
-      const matchingFolder = (page.value || []).find(
-        folder => folder.displayName.toLowerCase() === lowerSegment
-      );
-
-      if (matchingFolder) {
-        parentId = matchingFolder.id;
-        console.error(`Found case-insensitive match for "${segment}" with ID: ${parentId}`);
-        continue;
-      }
-
-      console.error(`No folder found matching "${segment}" under ${path}`);
-      return null;
     }
 
     return parentId;
   } catch (error) {
     console.error(`Error finding folder "${folderName}": ${error.message}`);
-    return null;
+    throw error;
   }
 }
 
 module.exports = {
   WELL_KNOWN_FOLDERS,
   resolveFolderPath,
-  getFolderIdByName
+  getFolderIdByName,
+  findSegmentFolderId
 };

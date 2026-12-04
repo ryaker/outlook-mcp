@@ -1,7 +1,8 @@
 const {
   WELL_KNOWN_FOLDERS,
   resolveFolderPath,
-  getFolderIdByName
+  getFolderIdByName,
+  findSegmentFolderId
 } = require('../../email/folder-utils');
 const { callGraphAPI, callGraphAPIPaginated } = require('../../utils/graph-api');
 
@@ -121,13 +122,15 @@ describe('resolveFolderPath', () => {
       expect(callGraphAPIPaginated).toHaveBeenCalledTimes(1);
     });
 
-    test('should throw when the folder lookup fails', async () => {
+    test('should propagate the API error when the folder lookup fails', async () => {
       const customFolderName = 'CustomFolder';
 
       callGraphAPI.mockRejectedValueOnce(new Error('API Error'));
 
+      // "not found" is reserved for a completed lookup with no match;
+      // a failed Graph call must surface its own error.
       await expect(resolveFolderPath(mockAccessToken, customFolderName))
-        .rejects.toThrow(/not found/);
+        .rejects.toThrow('API Error');
       expect(callGraphAPI).toHaveBeenCalledTimes(1);
     });
   });
@@ -265,15 +268,49 @@ describe('getFolderIdByName', () => {
     expect(callGraphAPIPaginated).toHaveBeenCalledTimes(1);
   });
 
-  test('should return null when API call fails', async () => {
+  test('should propagate the API error when the lookup fails', async () => {
     const folderName = 'TestFolder';
 
     callGraphAPI.mockRejectedValueOnce(new Error('API Error'));
 
-    const result = await getFolderIdByName(mockAccessToken, folderName);
-
-    expect(result).toBeNull();
+    // A failed Graph call rejects with the original error; null is only
+    // returned when the lookup completes and finds no match.
+    await expect(getFolderIdByName(mockAccessToken, folderName))
+      .rejects.toThrow('API Error');
     expect(callGraphAPI).toHaveBeenCalledTimes(1);
     expect(callGraphAPIPaginated).not.toHaveBeenCalled();
+  });
+});
+
+describe('findSegmentFolderId', () => {
+  const mockAccessToken = 'dummy_access_token';
+
+  beforeEach(() => {
+    callGraphAPI.mockClear();
+    callGraphAPIPaginated.mockClear();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    console.error.mockRestore();
+  });
+
+  test('should treat a slashed name as one literal segment, not a path', async () => {
+    callGraphAPI.mockResolvedValueOnce({ value: [] });
+    callGraphAPIPaginated.mockResolvedValueOnce({ value: [] });
+
+    const result = await findSegmentFolderId(mockAccessToken, 'me/mailFolders', 'Vendors/Slang');
+
+    expect(result).toBeNull();
+    // One literal lookup against the given path; no slash walking
+    expect(callGraphAPI).toHaveBeenCalledTimes(1);
+    expect(callGraphAPI).toHaveBeenCalledWith(
+      mockAccessToken,
+      'GET',
+      'me/mailFolders',
+      null,
+      { $filter: "displayName eq 'Vendors/Slang'" }
+    );
+    expect(callGraphAPIPaginated).toHaveBeenCalledTimes(1);
   });
 });
